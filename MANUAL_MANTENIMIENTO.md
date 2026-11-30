@@ -1,6 +1,6 @@
 # Manual de mantenimiento de AstroDoncel Studio
 
-Versión de la aplicación: 0.5.0  
+Versión de la aplicación: 1.0.0  
 Última actualización: 31 de agosto de 2026
 
 Este documento explica las operaciones habituales del despliegue Docker en el

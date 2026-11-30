@@ -95,7 +95,7 @@ def test_processed_fits_contains_provenance_and_both_axes(monkeypatch, scale_mod
     )
     with fits.open(io.BytesIO(response.body), checksum=True) as hdus:
         assert [hdu.name for hdu in hdus] == ["PRIMARY", "FREQUENCY_AXIS", "TIME_AXIS"]
-        assert hdus[0].header["PROCVER"] == "AstroDoncel Studio 0.5.0"
+        assert hdus[0].header["PROCVER"] == "AstroDoncel Studio 1.0.0"
         assert "background subtraction" in str(hdus[0].header["HISTORY"])
         factor = 2500 / 255 / 25.4 if scale_mode == "median_db" else 1
         np.testing.assert_allclose(hdus[0].data, raw * factor - 1)
