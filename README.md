@@ -18,10 +18,12 @@ del proyecto.
   ampliar una región con datos de mayor resolución.
 - Aplicar mitigación RFI, corrección de fondo, escalas lineal/logarítmica,
   contraste y distintos mapas de color.
-- Medir deriva frecuencia-tiempo, consultar cabeceras FITS, trazar curvas de luz
-  y superponer el flujo GOES/XRS-B.
-- Crear resúmenes espectrales de intervalos y unir bloques consecutivos en un
-  espectrograma continuo, que se dibuja bajo la observación actual.
+- Medir deriva frecuencia-tiempo, analizar bursts de tipo II (altura y velocidad
+  de choque con Newkirk y *band-splitting* experimental), consultar cabeceras
+  FITS, trazar curvas de luz y superponer el flujo GOES/XRS-B.
+- Unir dos bloques vecinos (≈30 min) para analizar de forma continua eventos que
+  cruzan la frontera entre ficheros, crear resúmenes espectrales de intervalos y
+  combinar hasta cuatro bloques consecutivos en un espectrograma continuo.
 - Exportar FITS procesados, CSV y manifiestos reproducibles.
 - Detectar y clasificar bursts (tipos II, III, IIIs, IV y V) con un modelo YOLO
   servido con ONNX Runtime.
@@ -97,11 +99,13 @@ nuevas selecciones al alcanzar ese límite, que coincide con la validación del
 backend.
 
 El inventario se refresca automáticamente. Combina las estaciones activas del
-archivo con las vistas durante los últimos 90 días; ese plazo se puede cambiar
-con `STATION_RETENTION_DAYS`. Una estación nueva aparece al publicarse en el
-archivo y una retirada desaparece al vencer la retención si ya no vuelve a
-observarse. Las coordenadas se aprenden de las cabeceras FITS; los valores
-manuales solo son una aproximación temporal para el mapa.
+archivo con las vistas durante los últimos 90 días (configurable con
+`STATION_RETENTION_DAYS`) y añade las estaciones con datos en la fecha elegida
+para poder consultar observaciones antiguas. Una estación nueva aparece al
+publicarse en el archivo y una retirada desaparece al vencer la retención si ya
+no vuelve a observarse. Las coordenadas proceden exclusivamente de las cabeceras
+FITS (`OBS_LAT`, `OBS_LON`) y se descubren automáticamente en segundo plano; no
+hay listas fijas ni aproximaciones manuales.
 
 Los trabajos costosos, como un resumen espectral largo o la combinación de
 bloques, se envían a una cola persistente. La interfaz sigue su estado
@@ -110,18 +114,18 @@ ha terminado se cancela desde la API con `POST /api/tasks/{id}/cancel`.
 
 ### Enlaces directos a una observación
 
-La web puede abrir directamente un FITS concreto mediante tres parámetros:
+La web puede abrir directamente un FITS concreto mediante tres parámetros (más
+`joined` opcional si se enlaza una pareja de bloques unidos):
 
 ```text
 https://<host>/?station=GLASGOW&date=2026-08-25&filename=GLASGOW_20260825_123000.fit.gz
 ```
 
-También admite los nombres heredados `estacion`, `fecha` y `archivo`. La
-estación y la fecha deben coincidir con el nombre FITS; el backend vuelve a
-validar los tres valores y nunca acepta una ruta local. El botón **Copy
-observation link** genera el enlace de la observación cargada. Esta es la URL
-que puede construir el portal AstroDoncel original al sustituir su enlace a
-Plotly.
+La estación y la fecha deben coincidir con el nombre FITS (y con `joined` si se
+envía); el backend vuelve a validar todos los valores y nunca acepta una ruta
+local. El botón **Copy observation link** genera el enlace de la observación
+cargada. Esta es la URL que puede construir el portal AstroDoncel original al
+sustituir su enlace a Plotly.
 
 ### Guía breve de herramientas
 
@@ -129,12 +133,14 @@ Plotly.
   de deriva en MHz/s.
 - **Type II analysis:** se dibuja con clics una región alrededor del burst y se
   extrae la frecuencia de máxima intensidad de cada instante (por encima de 3σ
-  del ruido). Se ajusta `f = a·t⁻ᵇ` y, con el modelo de Newkirk (fold 1–4) y
-  emisión fundamental o armónica, se estiman altura y velocidad del choque con
-  sus incertidumbres. Los puntos atípicos se excluyen con un clic. La sección
-  experimental de *band-splitting* usa dos bandas marcadas para estimar la
-  compresión, el número de Mach de Alfvén y el campo magnético. Exporta CSV y
-  JSON; el cálculo está en `backend/type_ii.py`.
+  del ruido). Cada punto se convierte a altura heliocéntrica con el modelo de
+  Newkirk (fold 1–4) y emisión fundamental o armónica, y se ajusta una recta
+  altura-tiempo `R(t) = R₀ + v·t` por mínimos cuadrados para estimar la velocidad
+  del choque y su incertidumbre de forma independiente del origen temporal del
+  fichero. Los puntos atípicos se excluyen con un clic. La sección experimental
+  de *band-splitting* usa dos bandas marcadas para estimar la compresión, el
+  número de Mach de Alfvén y el campo magnético. Exporta CSV y JSON; el cálculo
+  está en `backend/type_ii.py`.
 - **Light curve:** traza la intensidad frente al tiempo en hasta ocho
   frecuencias. La curva aparece **bajo el espectrograma y comparte su eje
   temporal**, con los mismos márgenes, de modo que cada pico se lee sobre la
@@ -142,7 +148,13 @@ Plotly.
 - **Detect current file (ML):** detecta los bursts del FITS principal cargado y
   dibuja una caja por burst sobre el espectrograma, con un color por tipo. La
   lista muestra tipo, inicio y fin en UTC, banda en MHz y confianza; los tipos
-  IV y V se marcan como experimentales. Las cajas se pueden ocultar.
+  IV y V se marcan como experimentales. Sobre dos bloques unidos escanea mediante
+  ventanas solapadas del tamaño de un bloque (paso del 50 %) para mantener la
+  resolución temporal de entrenamiento. Las cajas se pueden ocultar.
+- **Join previous / next block:** une la observación cargada con su bloque
+  vecino de 15 min (misma estación, fecha y receptor) para que todas las
+  herramientas (espectrograma, RFI, zoom, detector, curva de luz, exportación
+  FITS y tipo II) trabajen sobre ≈30 min continuos.
 - **Spectral overview:** crea en el worker una vista reducida de un intervalo
   UTC más largo para las estaciones seleccionadas.
 - **Combine current + next blocks:** parte del FITS seleccionado y une hasta
@@ -163,8 +175,8 @@ cosas opuestas:
 | | Combine current + next blocks | Spectral overview |
 |---|---|---|
 | Resolución | nativa, sin reducir | como máximo 120 columnas por fichero |
-| Estaciones | una | varias a la vez |
-| Intervalo | bloques consecutivos de un día | cualquier ventana UTC, hasta 72 h |
+| Estaciones | una | varias a la vez (hasta 6) |
+| Intervalo | bloques consecutivos de un día | cualquier ventana UTC, hasta 24 h (máx. 400 FITS) |
 | Línea base | la misma del espectrograma normal | mediana por grupo de receptor |
 | Salida | un mapa de calor continuo | un segmento por fichero, con huecos visibles |
 | Para qué | **medir** un evento que cruza el corte entre bloques | **localizar** dónde ocurrió algo |
@@ -179,10 +191,12 @@ rechaza huecos importantes, solapamientos y cambios de configuración, explicand
 el motivo. Los pequeños solapamientos de frontera se recortan sin desplazar
 las horas originales; el resultado informa de las muestras omitidas.
 
-En el selector, `≈45:00` significa que el inicio publicado está a un máximo de
-dos segundos del cuarto de hora. La hora exacta del archivo aparece al mantener
-el cursor encima. Los gráficos y las exportaciones conservan los tiempos FITS,
-sin redondearlos. Los números junto a los horarios distinguen los receptores.
+En el selector, cada bloque se muestra en formato `HH:MM`; si el inicio
+publicado está a un máximo de dos segundos de un cuarto de hora, la etiqueta se
+aproxima a ese cuarto de hora. La hora exacta del archivo (con segundos) aparece
+al mantener el cursor encima. Los gráficos y las exportaciones conservan los
+tiempos FITS, sin redondearlos. Los números junto a los horarios distinguen los
+receptores.
 
 ## Arquitectura
 
@@ -207,9 +221,8 @@ En el NAS, los **Burst Reports** se leen de la base MySQL/MariaDB mantenida por
 el portal AstroDoncel UAH. La aplicación detecta una tabla o vista compatible,
 normaliza sus columnas y sincroniza una copia propia en PostgreSQL cada hora.
 Una caída temporal de esa base externa no derriba la API: los datos ya
-sincronizados siguen disponibles. Para desarrollo y demostraciones sin acceso
-a la UAH se conservan como fuentes explícitas los ficheros mensuales publicados
-(`dearce_v3`, `ecallisto_v2` y `legacy_monthly`).
+sincronizados siguen disponibles. Para desarrollo y demostraciones sin acceso a la UAH se conserva como fuente
+alternativa `dearce_v3` (con respaldo en la lista mensual de e-CALLISTO).
 
 En **Xmatch**, los marcadores rojos son eventos de la fuente configurada. Cada
 fila separa un receptor o `focus_code`; el marcador aparece en los receptores
@@ -332,8 +345,11 @@ principales son:
 | `BURST_INTRA_OP_THREADS` | `1` | hilos CPU de ONNX Runtime |
 | `STATION_REFRESH_MINUTES` | `60` | cadencia del inventario remoto |
 | `STATION_RETENTION_DAYS` | `90` | tiempo que se conserva una estación conocida |
+| `ARCHIVE_INDEX_REFRESH_MINUTES` | `60` | cadencia del índice diario ETHZ para días pasados |
+| `ARCHIVE_TODAY_REFRESH_MINUTES` | `10` | cadencia del índice diario ETHZ para el día actual UTC |
 | `CATALOG_REFRESH_HOURS` | `12` | cadencia de actualización del catálogo |
 | `CATALOG_FETCH_TIMEOUT_SECONDS` | `12` | espera máxima por cada origen mensual del catálogo |
+| `XMATCH_NOMINAL_BLOCK_MINUTES` | `15` | duración nominal de las bandas heurísticas en Xmatch |
 | `MAX_ACTIVE_TASKS` | `100` | límite de trabajos activos |
 | `TASK_STALE_MINUTES` | `15` | recuperación de trabajos interrumpidos |
 | `TASK_RETENTION_DAYS` | `30` | retención de tareas terminadas |
@@ -343,7 +359,8 @@ principales son:
 | `OVERVIEW_MAX_FILES` | `400` | máximo de ficheros FITS por resumen; limita la memoria del worker |
 | `MAX_FITS_DOWNLOAD_BYTES` | `134217728` | tamaño máximo de una descarga FITS |
 | `BURST_CATALOG_SOURCE` | automático | `uah_mysql` en el NAS; `dearce_v3` sin MySQL configurado |
-| `BURST_SOURCE_MYSQL_*` | sin valor | host, puerto, base, usuario, contraseña y tabla/vista de solo lectura |
+| `BURST_SOURCE_MYSQL_HOST` / `PORT` / `DATABASE` / `USER` / `PASSWORD` / `TABLE` | sin valor | conexión MySQL/MariaDB de solo lectura para Burst Reports UAH (o `BURST_SOURCE_DATABASE_URL`) |
+| `BURST_SOURCE_MYSQL_TIMEOUT_SECONDS` | `8` | tiempo máximo de espera de conexión/consulta a MySQL |
 | `BURST_SOURCE_REFRESH_MINUTES` | `60` | intervalo de sincronización de la base UAH |
 | `FITS_CACHE_MAX_GB` | `20` | tamaño objetivo máximo de la caché descargada |
 | `FITS_CACHE_MAX_AGE_DAYS` | `90` | antigüedad máxima de los FITS descargados |
@@ -512,8 +529,11 @@ npm ci
 npm run lint
 npm run test
 npm run build
-npm audit --audit-level=high
+npm audit --omit=dev --audit-level=high
 ```
+
+*(Para inspeccionar también las herramientas de desarrollo —Vite, Vitest,
+ESLint—, ejecuta `npm audit` sin `--omit=dev`.)*
 
 Infraestructura:
 
@@ -525,8 +545,9 @@ docker build -t astrodoncel-single .
 GitHub Actions ejecuta estas comprobaciones y además prueba migraciones hacia
 delante/atrás y arranca tanto el stack Compose como la imagen monolítica.
 
-Las pruebas se agrupan en cinco archivos backend: API/seguridad, catálogo/bases
-de datos, worker/combinación, procesamiento/exportación y limpieza de caché.
+Las pruebas backend se reparten en ocho archivos: API/seguridad, catálogo/bases
+de datos, worker/combinación, procesamiento/exportación, unión de observaciones,
+análisis de tipo II, dataset ML y limpieza de caché.
 El frontend tiene dos: `App.navigation.test.jsx` para navegación, enlaces y
 selección de bloques, y `panels.test.jsx` para paneles y resultados. La prueba
 del worker con FITS del archivo público solo se activa expresamente con

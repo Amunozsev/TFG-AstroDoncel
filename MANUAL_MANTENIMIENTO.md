@@ -1,7 +1,7 @@
 # Manual de mantenimiento de AstroDoncel Studio
 
 Versión de la aplicación: 1.0.0  
-Última actualización: 31 de agosto de 2026
+Última actualización: 3 de diciembre de 2026
 
 Este documento explica las operaciones habituales del despliegue Docker en el
 NAS. No es necesario modificar el código para arrancar, parar, actualizar o
@@ -83,9 +83,15 @@ docker compose ps
 curl --fail http://127.0.0.1:8080/ready
 ```
 
-La migración de base de datos se ejecuta antes de la API. Tras actualizar,
-comprueba al menos un espectrograma, Burst Reports, Xmatch y una tarea de
-Combine u Overview.
+La migración de base de datos se ejecuta antes de la API. Al actualizar desde
+una revisión anterior a la `1.0.0`, la migración `20261116_05` elimina la tabla
+en desuso `fits_files` y las columnas `burst_events.score` y
+`stations.coord_source`: tras el primer arranque, el mapa tardará unos minutos
+en recuperar las coordenadas de todas las estaciones desde las cabeceras FITS y
+el fichero obsoleto `data/station_coords.json` puede borrarse si existe.
+
+Tras actualizar, comprueba al menos un espectrograma, Burst Reports, Xmatch, la
+detección ML y una tarea de Combine u Overview.
 
 Para conocer la versión desplegada:
 
@@ -151,10 +157,11 @@ El portal puede abrir una observación concreta con:
 https://astrodoncel.synology.me/?station=GLASGOW&date=2026-08-25&filename=GLASGOW_20260825_123000.fit.gz
 ```
 
-También se admiten `estacion`, `fecha` y `archivo`. Siempre deben enviarse los
-tres datos. El nombre FITS debe pertenecer a esa estación y fecha. Si el archivo
-no está en la caché ni en el archivo local, la aplicación intenta descargarlo de
-e-CALLISTO.
+Siempre deben enviarse los tres parámetros (`station`, `date` y `filename`), más
+`joined` opcional si se enlaza una pareja de bloques vecinos unidos. El nombre
+FITS (y el de `joined`, si se indica) debe pertenecer a esa estación y fecha. Si
+el archivo no está en la caché ni en el archivo local, la aplicación intenta
+descargarlo de e-CALLISTO.
 
 ## 7. Control del almacenamiento y la memoria
 
@@ -171,7 +178,7 @@ Todo lo que la aplicación escribe en disco tiene un límite y se limpia solo:
 
 La base de datos solo crece con el catálogo de eventos, del orden de megabytes.
 
-Valores de la caché FITS (en `.env`):
+Valores de la caché FITS y refresco del índice diario (en `.env`):
 
 ```dotenv
 FITS_CACHE_MAX_GB=20
@@ -181,6 +188,8 @@ FITS_CACHE_MIN_FREE_GB=5
 FITS_CACHE_PRUNE_INTERVAL_HOURS=6
 FITS_CACHE_PRUNE_APPLY=true
 TASK_RESULTS_MAX_GB=2
+ARCHIVE_INDEX_REFRESH_MINUTES=60
+ARCHIVE_TODAY_REFRESH_MINUTES=10
 ```
 
 Ningún FITS descargado o modificado durante la última hora se borra. Para ver
@@ -288,17 +297,24 @@ variable afectada ocultando contraseñas.
 
 | Elemento | Responsabilidad |
 |---|---|
-| `frontend/src/App.jsx` | navegación, selección de estación/fecha/FITS y enlace compartible |
+| `frontend/src/App.jsx` | navegación, selección de estación/fecha/FITS, unión de bloques y enlace compartible |
 | `frontend/src/Spectrogram.jsx` | gráfico y herramientas de análisis visibles |
+| `frontend/src/TypeIIPanel.jsx` / `useTypeII.js` | interfaz y estado del análisis de tipo II y *band-splitting* |
+| `frontend/src/burstTypes.js` | etiquetas, colores y formato del detector multiclase |
+| `frontend/src/download.js` | descargas de FITS, CSV y manifiestos |
 | `frontend/src/BurstCatalog.jsx` | página Burst Reports |
 | `frontend/src/Statistics.jsx` | estadísticas y Xmatch |
-| `backend/main.py` | API principal, archivo FITS, procesamiento y arranque |
-| `backend/api_features.py` | catálogo, exportaciones, curvas y tareas |
+| `backend/main.py` | API principal, archivo FITS, inventario, GOES y arranque |
+| `backend/processing.py` | lectura FITS, sustracción de fondo, mitigación RFI y escala dB |
+| `backend/observation.py` | carga y unión segura de bloques FITS adyacentes |
+| `backend/burst_types.py` | contrato de entrada e inferencia ONNX del detector YOLO11s multiclase |
+| `backend/type_ii.py` | cinemática de tipo II (recta altura-tiempo Newkirk) y *band-splitting* |
+| `backend/timeutil.py` | utilidades y formateo de instantes UTC |
+| `backend/api_features.py` | catálogo, exportaciones, curvas, rutas `/api/type2/*` y tareas |
 | `backend/catalog.py` | normalización y copia local de catálogos |
 | `backend/catalog_mysql.py` | lectura de la base MySQL externa |
-| `backend/worker.py` | tareas científicas pesadas |
+| `backend/worker.py` | tareas científicas pesadas (`spectral_overview` y `combine_time`) |
 | `tools/prune_cache.py` | plan y ejecución segura de limpieza FITS |
 | `docker-compose.yml` | servicios, volúmenes, red y healthchecks |
 
-Antes de cambiar código se ejecutan las pruebas indicadas en `README.md`. La
-carpeta `Sahan/` es material de referencia y no se modifica.
+Antes de cambiar código se ejecutan las pruebas indicadas en `README.md`.
